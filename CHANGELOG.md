@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.0.0 — 2026-12-01
+
+### Breaking changes
+
+- `/api/pricing` now returns only the active tariff fields for formula-priced
+  models. Check `billing_mode` first and use `billing_expr` together with the
+  selected group's `group_ratio`. See the [pricing catalogue guide](docs/api-pricing.md)
+  for an example.
+
+### Fixed
+
+- Sort formula-priced models in the catalogue by their displayed input rate.
+
 ## v1.1.250 — 2026-11-27
 
 ### Fixed

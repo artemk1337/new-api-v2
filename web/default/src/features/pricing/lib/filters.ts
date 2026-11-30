@@ -24,6 +24,7 @@ import {
   MODEL_TYPES,
 } from '../constants'
 import type { PricingModel } from '../types'
+import { getDynamicPricingTiers, isDynamicPricingModel } from './dynamic-price'
 import { getModelType } from './model-type'
 import { getDisplayGroupRatio } from './price'
 
@@ -115,13 +116,6 @@ export function filterByModelType(
   return models.filter((model) => getModelType(model) === modelType)
 }
 
-/**
- * Get model price for sorting
- */
-function getModelPrice(model: PricingModel): number {
-  return model.quota_type === 0 ? model.model_ratio : model.model_price || 0
-}
-
 function getModelBenefit(model: PricingModel, groupFilter: string): number {
   return Math.max(0, (1 - getDisplayGroupRatio(model, groupFilter)) * 100)
 }
@@ -143,11 +137,12 @@ export function sortModels(
       )
       break
     case SORT_OPTIONS.PRICE_LOW:
-      sorted.sort((a, b) => getModelPrice(a) - getModelPrice(b))
-      break
     case SORT_OPTIONS.PRICE_HIGH:
-      sorted.sort((a, b) => getModelPrice(b) - getModelPrice(a))
-      break
+      return sortByPrice(
+        models,
+        sortBy === SORT_OPTIONS.PRICE_HIGH,
+        groupFilter
+      )
     case SORT_OPTIONS.BENEFIT:
       sorted.sort((a, b) => {
         const benefitDifference =
@@ -161,6 +156,39 @@ export function sortModels(
   }
 
   return sorted
+}
+
+function sortByPrice(
+  models: PricingModel[],
+  descending: boolean,
+  groupFilter: string
+): PricingModel[] {
+  const group = groupFilter === FILTER_ALL ? undefined : groupFilter
+  return models
+    .map((model) => ({ model, price: getModelPriceForGroup(model, group) }))
+    .sort((left, right) => {
+      if (left.price === undefined) return right.price === undefined ? 0 : 1
+      if (right.price === undefined) return -1
+      return descending ? right.price - left.price : left.price - right.price
+    })
+    .map(({ model }) => model)
+}
+
+function getModelPriceForGroup(model: PricingModel, group?: string) {
+  const ratio = getDisplayGroupRatio(model, group)
+  if (isDynamicPricingModel(model)) {
+    const inputPrice = getDynamicPricingTiers(model)[0]?.inputPrice
+    if (typeof inputPrice === 'number' && Number.isFinite(inputPrice)) {
+      return inputPrice * ratio
+    }
+    return undefined
+  }
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    return (model.model_price ?? 0) * ratio
+  }
+  return model.model_ratio === undefined
+    ? undefined
+    : model.model_ratio * 2 * ratio
 }
 
 /**

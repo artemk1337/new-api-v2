@@ -23,10 +23,10 @@ type Pricing struct {
 	Tags                   string                          `json:"tags,omitempty"`
 	VendorID               int                             `json:"vendor_id,omitempty"`
 	QuotaType              int                             `json:"quota_type"`
-	ModelRatio             float64                         `json:"model_ratio"`
-	ModelPrice             float64                         `json:"model_price"`
+	ModelRatio             *float64                        `json:"model_ratio,omitempty"`
+	ModelPrice             *float64                        `json:"model_price,omitempty"`
 	OwnerBy                string                          `json:"owner_by"`
-	CompletionRatio        float64                         `json:"completion_ratio"`
+	CompletionRatio        *float64                        `json:"completion_ratio,omitempty"`
 	CacheRatio             *float64                        `json:"cache_ratio,omitempty"`
 	CreateCacheRatio       *float64                        `json:"create_cache_ratio,omitempty"`
 	ImageRatio             *float64                        `json:"image_ratio,omitempty"`
@@ -286,16 +286,28 @@ func updatePricing() {
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
 		}
+		if billing_setting.GetBillingMode(pricingSource) == billing_setting.BillingModeTieredExpr {
+			expr, ok := validCatalogueBillingExpr(pricingSource)
+			if !ok {
+				continue
+			}
+			pricing.BillingMode = billing_setting.BillingModeTieredExpr
+			pricing.BillingExpr = expr
+			pricingMap = append(pricingMap, pricing)
+			continue
+		}
+		var modelRatio, completionRatio float64
 		modelPrice, findPrice := ratio_setting.GetModelPrice(pricingSource, false)
 		if findPrice {
-			pricing.ModelPrice = modelPrice
 			pricing.QuotaType = 1
 		} else {
-			modelRatio, _, _ := ratio_setting.GetModelRatio(pricingSource)
-			pricing.ModelRatio = modelRatio
-			pricing.CompletionRatio = ratio_setting.GetCompletionRatio(pricingSource)
-			pricing.QuotaType = 0
+			modelPrice = 0
+			modelRatio, _, _ = ratio_setting.GetModelRatio(pricingSource)
+			completionRatio = ratio_setting.GetCompletionRatio(pricingSource)
 		}
+		pricing.ModelPrice = &modelPrice
+		pricing.ModelRatio = &modelRatio
+		pricing.CompletionRatio = &completionRatio
 		if cacheRatio, ok := ratio_setting.GetCacheRatio(pricingSource); ok {
 			pricing.CacheRatio = &cacheRatio
 		}
@@ -312,12 +324,6 @@ func updatePricing() {
 		if ratio_setting.ContainsAudioCompletionRatio(pricingSource) {
 			audioCompletionRatio := ratio_setting.GetAudioCompletionRatio(pricingSource)
 			pricing.AudioCompletionRatio = &audioCompletionRatio
-		}
-		if billingMode := billing_setting.GetBillingMode(pricingSource); billingMode == "tiered_expr" {
-			if expr, ok := billing_setting.GetBillingExpr(pricingSource); ok && strings.TrimSpace(expr) != "" {
-				pricing.BillingMode = billingMode
-				pricing.BillingExpr = expr
-			}
 		}
 		pricingMap = append(pricingMap, pricing)
 	}
@@ -470,6 +476,10 @@ func buildPricingModelMap(allMeta []Model, modelNames []string) map[string]*Mode
 }
 
 func hasAvailableModelPricing(modelName string) bool {
+	if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr {
+		_, ok := validCatalogueBillingExpr(modelName)
+		return ok
+	}
 	if price, ok := ratio_setting.GetModelPrice(modelName, false); ok && price > 0 {
 		return true
 	}
@@ -483,15 +493,16 @@ func hasAvailableModelPricing(modelName string) bool {
 			return true
 		}
 	}
-	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
-		return false
-	}
+	return false
+}
+
+func validCatalogueBillingExpr(modelName string) (string, bool) {
 	expr, ok := billing_setting.GetBillingExpr(modelName)
 	if !ok || strings.TrimSpace(expr) == "" {
-		return false
+		return "", false
 	}
 	_, err := billingexpr.CompileFromCache(expr)
-	return err == nil
+	return expr, err == nil
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射

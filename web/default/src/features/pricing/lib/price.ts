@@ -100,13 +100,19 @@ function calculateTokenPrice(
   type: PriceType,
   ratio: number
 ): number {
+  if (model.model_ratio == null || !Number.isFinite(model.model_ratio)) {
+    return Number.NaN
+  }
   const base = model.model_ratio * 2 * ratio
 
   switch (type) {
     case 'input':
       return base
     case 'output':
-      return base * model.completion_ratio
+      return model.completion_ratio != null &&
+        Number.isFinite(model.completion_ratio)
+        ? base * model.completion_ratio
+        : Number.NaN
     case 'cache':
       return hasRatio(model.cache_ratio)
         ? base * Number(model.cache_ratio)

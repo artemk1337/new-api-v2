@@ -121,7 +121,8 @@ func TestGetPricingIncludesAliasesWithMappedTargetPricing(t *testing.T) {
 
 	target, ok := pricingByModel["provider-model"]
 	require.True(t, ok)
-	require.Equal(t, 0.5, target.ModelPrice)
+	require.NotNil(t, target.ModelPrice)
+	require.Equal(t, 0.5, *target.ModelPrice)
 	for _, alias := range []string{"cursor-model", "cursor-model-duplicate"} {
 		pricing, ok := pricingByModel[alias]
 		require.True(t, ok)
@@ -131,7 +132,8 @@ func TestGetPricingIncludesAliasesWithMappedTargetPricing(t *testing.T) {
 	}
 	ratioTarget, ok := pricingByModel["provider-ratio"]
 	require.True(t, ok)
-	require.Equal(t, 2.0, ratioTarget.ModelRatio)
+	require.NotNil(t, ratioTarget.ModelRatio)
+	require.Equal(t, 2.0, *ratioTarget.ModelRatio)
 	ratioAlias, ok := pricingByModel["cursor-ratio"]
 	require.True(t, ok)
 	assert.Equal(t, ratioTarget.ModelRatio, ratioAlias.ModelRatio)
@@ -228,6 +230,10 @@ func TestGetPricingInheritsMappedTargetTieredExpression(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, target.BillingMode, alias.BillingMode)
 	assert.Equal(t, target.BillingExpr, alias.BillingExpr)
+	assert.Zero(t, alias.QuotaType)
+	assert.Nil(t, alias.ModelRatio)
+	assert.Nil(t, alias.ModelPrice)
+	assert.Nil(t, alias.CompletionRatio)
 }
 
 func TestInitDefaultVendorMappingCreatesVendorOnce(t *testing.T) {

@@ -303,7 +303,7 @@
       "get": {
         "summary": "获取定价信息",
         "deprecated": false,
-        "description": "🔓 无需鉴权（可选登录）",
+        "description": "🔓 无需鉴权（可选登录）。For billing_mode=tiered_expr, use billing_expr and the top-level group_ratio entry keyed by the selected group. Legacy price and model ratio fields are omitted for this mode.",
         "tags": [
           "系统"
         ],

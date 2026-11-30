@@ -11,7 +11,7 @@ import { describe, test } from 'node:test'
 
 import { SORT_OPTIONS } from '../constants'
 import type { PricingModel } from '../types'
-import { filterAndSortModels, filterBySearch } from './filters'
+import { filterAndSortModels, filterBySearch, sortModels } from './filters'
 
 function model(
   model_name: string,
@@ -75,6 +75,58 @@ describe('filterAndSortModels benefit sorting', () => {
     assert.deepEqual(
       sorted.map((item) => item.model_name),
       ['zeta', 'alpha', 'surcharge']
+    )
+  })
+})
+
+describe('price sorting', () => {
+  test('sorts tiered models by first tier input price and group ratio', () => {
+    const tiered = (
+      model_name: string,
+      billing_expr: string,
+      group_ratio: Record<string, number>,
+      model_ratio?: number
+    ): PricingModel => ({
+      ...model(model_name, Object.keys(group_ratio), group_ratio),
+      model_ratio,
+      billing_mode: 'tiered_expr',
+      billing_expr,
+    })
+    const models = [
+      tiered(
+        'grouped',
+        'len <= 100 ? tier("base", p * 2 + c * 3) : tier("long", p * 10)',
+        { standard: 0.5 },
+        0.01
+      ),
+      tiered('cheaper', 'tier("base", p * 0.5 + c * 3)', { standard: 1 }, 100),
+      tiered('free', 'tier("base", p * 0 + c * 3)', { standard: 1 }),
+      tiered('unpriced', 'tier("base", c * 3)', { standard: 0.1 }),
+      { ...model('ratio', ['standard'], { standard: 0.5 }), model_ratio: 0.75 },
+    ]
+
+    assert.deepEqual(
+      sortModels(models, SORT_OPTIONS.PRICE_LOW, 'standard').map(
+        (item) => item.model_name
+      ),
+      ['free', 'cheaper', 'ratio', 'grouped', 'unpriced']
+    )
+    assert.deepEqual(
+      sortModels(models, SORT_OPTIONS.PRICE_HIGH, 'standard').map(
+        (item) => item.model_name
+      ),
+      ['grouped', 'ratio', 'cheaper', 'free', 'unpriced']
+    )
+  })
+
+  test('preserves zero legacy prices', () => {
+    const zero = { ...model('zero', [], {}), model_ratio: 0 }
+    const positive = { ...model('positive', [], {}), model_ratio: 1 }
+    assert.deepEqual(
+      sortModels([positive, zero], SORT_OPTIONS.PRICE_LOW).map(
+        (item) => item.model_name
+      ),
+      ['zero', 'positive']
     )
   })
 })

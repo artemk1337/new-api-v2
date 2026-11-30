@@ -269,15 +269,12 @@ function stripExprVersion(exprStr: string): { version: number; body: string } {
 }
 
 function parseTierBody(bodyStr: string): Record<string, number> {
-  const coeffs: Record<string, number> = {}
+  const tier: Record<string, number> = {}
   const re = new RegExp(BILLING_VAR_REGEX.source, 'g')
   let m
   while ((m = re.exec(bodyStr)) !== null) {
-    if (!(m[1] in coeffs)) coeffs[m[1]] = Number(m[2])
-  }
-  const tier: Record<string, number> = {}
-  for (const [varName, field] of Object.entries(BILLING_VAR_KEY_TO_FIELD)) {
-    tier[field] = coeffs[varName] || 0
+    const field = BILLING_VAR_KEY_TO_FIELD[m[1]]
+    if (!(field in tier)) tier[field] = Number(m[2])
   }
   return tier
 }
