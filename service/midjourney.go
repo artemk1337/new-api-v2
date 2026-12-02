@@ -15,8 +15,10 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func CovertMjpActionToModelName(mjAction string) string {
@@ -236,6 +238,16 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	}
 	CloseResponseBodyGracefully(resp)
 	logger.LogDebug(c, "midjourney response body: %s", responseBody)
+	if isMidjourneyProviderQuotaFailure(statusCode, responseBody) {
+		return &dto.MidjourneyResponseWithStatusCode{
+			StatusCode: statusCode,
+			Response: dto.MidjourneyResponse{
+				Code:          constant.MjErrorUnknown,
+				Description:   types.ProviderUnavailableMessage,
+				ProviderQuota: true,
+			},
+		}, responseBody, nil
+	}
 	if len(responseBody) == 0 {
 		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "empty_response_body", statusCode), responseBody, nil
 	} else {
@@ -254,4 +266,15 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		StatusCode: statusCode,
 		Response:   midjResponse,
 	}, responseBody, nil
+}
+
+func isMidjourneyProviderQuotaFailure(statusCode int, responseBody []byte) bool {
+	codeResult := gjson.GetBytes(responseBody, "code")
+	code := codeResult.Int()
+	if code == 1 || code == 21 || code == 22 {
+		return false
+	}
+	httpFailure := statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices
+	return (httpFailure || codeResult.Exists() || gjson.GetBytes(responseBody, "error").Exists()) &&
+		types.IsProviderQuotaErrorBody(responseBody)
 }

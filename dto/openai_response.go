@@ -454,6 +454,9 @@ func GetOpenAIError(errorField any) *types.OpenAIError {
 		if errCode, ok := err["code"]; ok {
 			openaiErr.Code = errCode
 		}
+		if code, _ := openaiErr.Code.(string); openaiErr.Type == "" && types.IsProviderQuotaError(code, "", openaiErr.Message) {
+			openaiErr.Type = string(types.ErrorTypeUpstreamError)
+		}
 		return openaiErr
 	case string:
 		// 处理简单字符串错误

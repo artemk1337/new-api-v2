@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
@@ -170,4 +171,29 @@ func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	// is still forwarded in the data: payload (stream ID 77).
 	require.Contains(t, recorder.Body.String(), `event: upstream_error`)
 	require.Contains(t, recorder.Body.String(), `stream ID 77`)
+}
+
+func TestOpenaiImageStreamHandlerSanitizesProviderQuotaError(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	body := "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"local:insufficient_quota\",\"type\":\"upstream_error\",\"message\":\"user quota is not enough\",\"metadata\":{\"raw\":\"secret\"}}}\n\n"
+	c, recorder, resp, info := newImageTestContext(t, body, "text/event-stream", true)
+	c.Set(common.RequestIdKey, "request-1")
+
+	_, err := OpenaiImageStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.NotContains(t, recorder.Body.String(), "user quota is not enough")
+	require.NotContains(t, recorder.Body.String(), `"metadata"`)
+	require.Contains(t, recorder.Body.String(), `"type":"server_error"`)
+	require.Contains(t, recorder.Body.String(), `"code":"service_unavailable"`)
+	require.Contains(t, recorder.Body.String(), "request id: request-1")
+	require.NotNil(t, info.StreamStatus)
+	require.Contains(t, info.StreamStatus.Errors[0].Message, "user quota is not enough")
 }

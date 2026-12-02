@@ -137,6 +137,17 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
 				}
+				clientMessage := message
+				if realtimeEvent.Type == dto.RealtimeEventTypeError && realtimeEvent.Error != nil {
+					if sanitized, diagnostic, ok := helper.SanitizeProviderQuotaError(message, realtimeEvent.Type, c.GetString(common.RequestIdKey)); ok {
+						clientMessage = sanitized
+						logger.LogError(c, diagnostic)
+						if info.StreamStatus == nil {
+							info.StreamStatus = relaycommon.NewStreamStatus()
+						}
+						info.StreamStatus.RecordError(diagnostic)
+					}
+				}
 
 				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
 					sawResponseDone.Store(true)
@@ -211,7 +222,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					usageMu.Unlock()
 				}
 
-				err = helper.WssString(c, clientConn, string(message))
+				err = helper.WssString(c, clientConn, string(clientMessage))
 				if err != nil {
 					errChan <- fmt.Errorf("error writing to client: %v", err)
 					return

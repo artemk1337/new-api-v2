@@ -118,6 +118,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var toolCount int
 	var usage = &dto.Usage{}
 	var lastStreamData string
+	var lastPublicStreamData string
+	var lastPublicQuotaError bool
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
 	var streamID string
 
@@ -133,8 +135,23 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				return
 			}
 		}
+		publicData := data
+		publicQuotaError := false
+		if sanitized, diagnostic, ok := helper.SanitizeProviderQuotaError([]byte(data), "", c.GetString(common.RequestIdKey)); ok {
+			publicData = string(sanitized)
+			publicQuotaError = true
+			helper.SetProviderQuotaStatus(c)
+			sr.Error(fmt.Errorf("%s", diagnostic))
+			logger.LogError(c, diagnostic)
+		}
 		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			var err error
+			if lastPublicQuotaError {
+				err = helper.StringData(c, lastPublicStreamData)
+			} else {
+				err = HandleStreamFormat(c, info, lastPublicStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			}
+			if err != nil {
 				common.SysLog("error handling stream format: " + err.Error())
 				sr.Error(err)
 			}
@@ -146,6 +163,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
+			lastPublicStreamData = publicData
+			lastPublicQuotaError = publicQuotaError
 			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, "error processing stream token data: "+err.Error())
 				sr.Error(err)
@@ -183,7 +202,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
 		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			if lastPublicQuotaError {
+				_ = helper.StringData(c, lastPublicStreamData)
+			} else {
+				_ = sendStreamData(c, info, lastPublicStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			}
 		}
 	}
 
@@ -194,7 +217,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	HandleFinalResponse(c, info, lastPublicStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }

@@ -125,6 +125,7 @@ func formatUserLogs(logs []*Log, startIdx int) {
 		logs[i].ChannelName = ""
 		var otherMap map[string]interface{}
 		otherMap, _ = common.StrToMap(logs[i].Other)
+		maskUserQuotaDiagnostics(logs[i], otherMap)
 		if logs[i].LegacyProxySupplierID != 0 || historicalSupplierMetadata(otherMap) {
 			otherMap = publicHistoricalSupplierLogFields(otherMap)
 			logs[i].ChannelId = 0

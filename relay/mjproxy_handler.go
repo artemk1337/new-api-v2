@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -67,6 +68,11 @@ func RelayMidjourneyImage(c *gin.Context) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(resp.Body)
+		if types.IsProviderQuotaErrorBody(responseBody) {
+			recordMidjourneyProviderQuotaError(c, midjourneyTask.UserId, midjourneyTask.ChannelId, c.GetString("original_model"), c.GetInt("token_id"), c.GetString("group"), responseBody, resp.StatusCode)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": types.ProviderUnavailableMessage})
+			return
+		}
 		c.JSON(resp.StatusCode, gin.H{
 			"error": string(responseBody),
 		})
@@ -132,6 +138,9 @@ func RelayMidjourneyNotify(c *gin.Context) *dto.MidjourneyResponse {
 }
 
 func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjourneyTask dto.MidjourneyDto) {
+	publicTask := *originTask
+	model.MaskMidjourneyProviderQuotaError(&publicTask)
+	originTask = &publicTask
 	midjourneyTask.MjId = originTask.MjId
 	midjourneyTask.Progress = originTask.Progress
 	midjourneyTask.PromptEn = originTask.PromptEn
@@ -180,6 +189,29 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	return
 }
 
+func recordMidjourneyProviderQuotaError(c *gin.Context, userId, channelId int, modelName string, tokenId int, group string, responseBody []byte, statusCode int) {
+	if !constant.ErrorLogEnabled {
+		return
+	}
+	providerError := types.ProviderQuotaErrorFromBody(responseBody)
+	other := map[string]interface{}{
+		"admin_info":  map[string]interface{}{"provider_quota": true},
+		"error_type":  string(types.ErrorTypeOpenAIError),
+		"error_code":  types.ProviderUnavailableCode,
+		"status_code": statusCode,
+		"raw_error":   string(responseBody),
+	}
+	if providerError != nil && providerError.Code != "" {
+		other["error_code"] = providerError.Code
+	}
+	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
+	if startTime.IsZero() {
+		startTime = time.Now()
+	}
+	model.RecordErrorLog(c, userId, channelId, modelName, c.GetString("token_name"), types.ProviderUnavailableMessage, tokenId,
+		int(time.Since(startTime).Seconds()), common.GetContextKeyBool(c, constant.ContextKeyIsStream), group, other)
+}
+
 func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyResponse {
 	var swapFaceRequest dto.SwapFaceRequest
 	err := common.UnmarshalBodyReusable(c, &swapFaceRequest)
@@ -219,7 +251,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	baseURL := c.GetString("base_url")
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
-	mjResp, _, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
+	mjResp, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
+	if mjResp != nil && mjResp.Response.ProviderQuota {
+		recordMidjourneyProviderQuotaError(c, info.UserId, info.ChannelId, modelName, info.TokenId, info.UsingGroup, responseBody, mjResp.StatusCode)
+		return &mjResp.Response
+	}
 	if err != nil {
 		return &mjResp.Response
 	}
@@ -302,7 +338,11 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	fullRequestURL := fmt.Sprintf("%s%s", channel.GetBaseURL(), requestURL)
-	midjResponseWithStatus, _, err := service.DoMidjourneyHttpRequest(c, time.Second*30, fullRequestURL)
+	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*30, fullRequestURL)
+	if midjResponseWithStatus != nil && midjResponseWithStatus.Response.ProviderQuota {
+		recordMidjourneyProviderQuotaError(c, userId, originTask.ChannelId, c.GetString("original_model"), c.GetInt("token_id"), c.GetString("group"), responseBody, midjResponseWithStatus.StatusCode)
+		return &midjResponseWithStatus.Response
+	}
 	if err != nil {
 		return &midjResponseWithStatus.Response
 	}
@@ -525,6 +565,10 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	}
 
 	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
+	if midjResponseWithStatus != nil && midjResponseWithStatus.Response.ProviderQuota {
+		recordMidjourneyProviderQuotaError(c, relayInfo.UserId, relayInfo.ChannelId, modelName, relayInfo.TokenId, relayInfo.UsingGroup, responseBody, midjResponseWithStatus.StatusCode)
+		return &midjResponseWithStatus.Response
+	}
 	if err != nil {
 		return &midjResponseWithStatus.Response
 	}

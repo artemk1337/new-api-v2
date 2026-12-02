@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.1 — 2026-12-03
+
+### Fixed
+
+- Return a temporary service error when a provider runs out of credits. The original provider error remains available in administrator logs. Users can still see when their own balance or API key quota is insufficient.
+
 ## v2.0.0 — 2026-12-01
 
 ### Breaking changes

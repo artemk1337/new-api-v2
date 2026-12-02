@@ -86,6 +86,39 @@ func TestOaiResponsesToChatStreamHandlerConvertsSSEOrderAndUsage(t *testing.T) {
 	)
 }
 
+func TestOaiResponsesStreamHandlerSanitizesQuotaFailureAndKeepsUsageEvent(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	body := strings.Join([]string{
+		`data: {"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"code":"local:insufficient_quota","message":"user quota is not enough","type":"server_error","param":"secret","metadata":{"raw":"secret"}}}}`,
+		`data: {"type":"response.completed","response":{"usage":{"input_tokens":8,"output_tokens":3,"total_tokens":11}}}`,
+		``,
+	}, "\n")
+	c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+
+	usage, err := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	require.Equal(t, 11, usage.TotalTokens)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	got := recorder.Body.String()
+	require.Contains(t, got, `event: response.failed`)
+	require.Contains(t, got, `"id":"resp_1"`)
+	require.Contains(t, got, `"code":"service_unavailable"`)
+	require.Contains(t, got, `"type":"server_error"`)
+	require.NotContains(t, got, "user quota is not enough")
+	require.NotContains(t, got, `"param"`)
+	require.NotContains(t, got, `"metadata"`)
+	require.Contains(t, got, `"input_tokens":8`)
+	require.NotNil(t, info.StreamStatus)
+	require.Contains(t, info.StreamStatus.Errors[0].Message, "user quota is not enough")
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

@@ -88,7 +88,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		sendResponsesStreamData(c, streamResponse, data)
+		publicData := data
+		if sanitized, diagnostic, ok := helper.SanitizeProviderQuotaError([]byte(data), streamResponse.Type, c.GetString(common.RequestIdKey)); ok {
+			publicData = string(sanitized)
+			helper.SetProviderQuotaStatus(c)
+			sr.Error(fmt.Errorf("%s", diagnostic))
+			logger.LogError(c, diagnostic)
+		}
+		sendResponsesStreamData(c, streamResponse, publicData)
 		switch streamResponse.Type {
 		case "response.completed":
 			if streamResponse.Response != nil {

@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -101,4 +102,29 @@ func TestNormalizeChatStreamIDPreservesStableChunk(t *testing.T) {
 	normalized, err = normalizeChatStreamID(`{"choices":[]}`, &id, "fallback")
 	require.NoError(t, err)
 	require.Equal(t, "fallback", gjson.Get(normalized, "id").String())
+}
+
+func TestChatStreamSanitizesProviderQuotaErrorWithoutChangingUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	body := strings.Join([]string{
+		`data: {"id":"upstream-id","error":{"code":"local:insufficient_quota","type":"insufficient_quota","message":"user quota is not enough","param":"secret"}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	info.SetEstimatePromptTokens(13)
+
+	usage, apiErr := OaiStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.Equal(t, 13, usage.PromptTokens)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.NotContains(t, recorder.Body.String(), "user quota is not enough")
+	require.NotContains(t, recorder.Body.String(), `"param"`)
+	require.Contains(t, recorder.Body.String(), `"code":"service_unavailable"`)
+	require.Contains(t, recorder.Body.String(), `"type":"server_error"`)
+	require.NotNil(t, info.StreamStatus)
+	require.Contains(t, info.StreamStatus.Errors[0].Message, "user quota is not enough")
 }

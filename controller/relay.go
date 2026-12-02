@@ -89,19 +89,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
-			prepareRelayResponseError(newAPIError, requestId)
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			publicErr := prepareRelayResponseError(newAPIError, requestId)
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
-				helper.WssError(c, ws, newAPIError.ToOpenAIError())
+				helper.WssError(c, ws, publicErr.ToOpenAIError())
 			case types.RelayFormatClaude:
-				c.JSON(newAPIError.StatusCode, gin.H{
+				c.JSON(publicErr.StatusCode, gin.H{
 					"type":  "error",
-					"error": newAPIError.ToClaudeError(),
+					"error": publicErr.ToClaudeError(),
 				})
 			default:
-				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": newAPIError.ToOpenAIError(),
+				c.JSON(publicErr.StatusCode, gin.H{
+					"error": publicErr.ToOpenAIError(),
 				})
 			}
 		}
@@ -624,6 +624,9 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			service.AppendAutoRoutingInfo(relayInfos[0], other)
 		}
 		adminInfo := make(map[string]interface{})
+		if err.IsProviderQuotaError() {
+			adminInfo["provider_quota"] = true
+		}
 		adminInfo["use_channel"] = c.GetStringSlice("use_channel")
 		isMultiKey := common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)
 		if isMultiKey {
@@ -687,7 +690,11 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		statusCode := http.StatusBadRequest
-		if mjErr.Code == 30 {
+		if mjErr.ProviderQuota {
+			statusCode = http.StatusServiceUnavailable
+			mjErr.Description = types.ProviderUnavailableMessage
+			mjErr.Result = ""
+		} else if mjErr.Code == 30 {
 			mjErr.Result = "The current group load is saturated. Please try again later or switch to another group."
 			statusCode = http.StatusTooManyRequests
 		}
@@ -914,6 +921,9 @@ func RelayTask(c *gin.Context) {
 		taskErr.FinancialOutcome = outcome
 		relayInfo.AttemptFinancialOutcome = outcome
 		apiErr := types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
+		if taskErr.ProviderQuotaError != nil {
+			apiErr = types.WithOpenAIError(*taskErr.ProviderQuotaError, taskErr.StatusCode)
+		}
 		apiErr.SetFinancialOutcome(outcome)
 		if !taskErr.LocalError {
 			processChannelError(c,
@@ -1126,10 +1136,16 @@ func resolveTaskMappedModel(modelName string, mappingJSON *string) (string, erro
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
-	if taskErr.StatusCode == http.StatusTooManyRequests {
-		taskErr.Message = relayGroupUpstreamSaturatedMessage
+	publicErr := *taskErr
+	if taskErr.ProviderQuotaError != nil {
+		publicErr.Code = types.ProviderUnavailableCode
+		publicErr.Message = types.ProviderUnavailableMessage
+		publicErr.StatusCode = http.StatusServiceUnavailable
+		publicErr.Data = nil
+	} else if taskErr.StatusCode == http.StatusTooManyRequests {
+		publicErr.Message = relayGroupUpstreamSaturatedMessage
 	}
-	c.JSON(taskErr.StatusCode, taskErr)
+	c.JSON(publicErr.StatusCode, &publicErr)
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError, retryTimes int) bool {

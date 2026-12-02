@@ -61,16 +61,24 @@ func relayErrorLogContent(err *types.NewAPIError) (content string, rawDiagnostic
 	return relayErrorWithStatusCode(err.StatusCode, displayMessage), rawDiagnostic, true
 }
 
-func prepareRelayResponseError(err *types.NewAPIError, requestId string) {
+func prepareRelayResponseError(err *types.NewAPIError, requestId string) *types.NewAPIError {
 	if err == nil {
-		return
+		return nil
 	}
-
+	if err.IsProviderQuotaError() {
+		return types.WithOpenAIError(types.OpenAIError{
+			Message: common.MessageWithRequestId(types.ProviderUnavailableMessage, requestId),
+			Type:    "server_error",
+			Code:    types.ProviderUnavailableCode,
+		}, http.StatusServiceUnavailable)
+	}
+	public := *err
 	displayMessage, normalized := relayDisplayErrorMessage(err)
 	if !normalized {
 		displayMessage = err.Error()
 	}
-	setRelayErrorMessage(err, common.MessageWithRequestId(displayMessage, requestId))
+	setRelayErrorMessage(&public, common.MessageWithRequestId(displayMessage, requestId))
+	return &public
 }
 
 func setRelayErrorMessage(err *types.NewAPIError, message string) {

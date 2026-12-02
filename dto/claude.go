@@ -539,6 +539,12 @@ func (c *ClaudeResponse) GetClaudeError() *types.ClaudeError {
 		if errMsg, ok := err["message"].(string); ok {
 			claudeErr.Message = errMsg
 		}
+		if code, _ := err["code"].(string); claudeErr.Type == "" && types.IsProviderQuotaError(code, "", claudeErr.Message) {
+			claudeErr.Type = code
+			if claudeErr.Type == "" {
+				claudeErr.Type = string(types.ErrorTypeUpstreamError)
+			}
+		}
 		return claudeErr
 	case string:
 		// 处理简单字符串错误

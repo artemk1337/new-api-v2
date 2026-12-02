@@ -1,5 +1,7 @@
 package model
 
+import "github.com/QuantumNous/new-api/types"
+
 type Midjourney struct {
 	Id          int    `json:"id"`
 	Code        int    `json:"code"`
@@ -56,8 +58,32 @@ func GetAllUserTask(userId int, startIdx int, num int, queryParams TaskQueryPara
 	if err != nil {
 		return nil
 	}
+	maskUserMidjourneyProviderQuota(tasks)
 
 	return tasks
+}
+
+func MaskMidjourneyProviderQuotaError(task *Midjourney) bool {
+	if task == nil || task.Status == "SUCCESS" {
+		return false
+	}
+	failReasonQuota := types.IsProviderQuotaErrorBody([]byte(task.FailReason)) || types.IsProviderQuotaError("", "", task.FailReason)
+	if !failReasonQuota && (task.Code == 1 || task.Code == 21 || task.Code == 22) {
+		return false
+	}
+	if !failReasonQuota && !types.IsProviderQuotaErrorBody([]byte(task.Description)) &&
+		!types.IsProviderQuotaError("", "", task.Description) {
+		return false
+	}
+	task.Description = types.ProviderUnavailableMessage
+	task.FailReason = types.ProviderUnavailableMessage
+	return true
+}
+
+func maskUserMidjourneyProviderQuota(tasks []*Midjourney) {
+	for _, task := range tasks {
+		MaskMidjourneyProviderQuotaError(task)
+	}
 }
 
 func GetAllTasks(startIdx int, num int, queryParams TaskQueryParams) []*Midjourney {

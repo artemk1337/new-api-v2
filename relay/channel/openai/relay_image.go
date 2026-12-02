@@ -98,10 +98,18 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
 		lastStreamData = raw
+		clientRaw := raw
 		if isOpenAIImageStreamErrorEvent(raw) {
 			// Record the error as a soft error; the scanner drives the final
 			// EndReason. HasErrors() flags the failure for logging/handling.
-			sr.Error(fmt.Errorf("%s", extractOpenAIImageStreamErrorMessage(raw)))
+			if sanitized, diagnostic, ok := helper.SanitizeProviderQuotaError(raw, "error", c.GetString(common.RequestIdKey)); ok {
+				clientRaw = sanitized
+				helper.SetProviderQuotaStatus(c)
+				sr.Error(fmt.Errorf("%s", diagnostic))
+				logger.LogError(c, diagnostic)
+			} else {
+				sr.Error(fmt.Errorf("%s", extractOpenAIImageStreamErrorMessage(raw)))
+			}
 		}
 		var usageResp dto.SimpleResponse
 		if err := common.Unmarshal(raw, &usageResp); err == nil {
@@ -110,7 +118,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 				usage = &usageResp.Usage
 			}
 		}
-		writeOpenaiImageStreamChunk(c, raw)
+		writeOpenaiImageStreamChunk(c, clientRaw)
 	})
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the

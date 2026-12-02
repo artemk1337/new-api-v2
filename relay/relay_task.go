@@ -286,6 +286,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK {
+		defer service.CloseResponseBodyGracefully(resp)
 		responseBody, readErr := io.ReadAll(resp.Body)
 		responseErr := error(fmt.Errorf("%s", string(responseBody)))
 		if readErr != nil {
@@ -297,6 +298,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			service.CaptureUpstreamErrorBodyQuota(c, info, responseBody)
 			taskErr.FinancialOutcome = service.ClassifyUpstreamErrorResponse(resp.StatusCode, responseBody)
+			taskErr.ProviderQuotaError = types.ProviderQuotaErrorFromBody(responseBody)
 		}
 		return nil, taskErr
 	}
@@ -315,6 +317,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.MarkAttemptTaskAccepted()
 	}
 	if taskErr != nil {
+		if !taskErr.LocalError {
+			taskErr.ProviderQuotaError = types.ProviderQuotaErrorFromBody([]byte(taskErr.Message))
+		}
 		return nil, taskErr
 	}
 
@@ -409,7 +414,7 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 			return
 		}
 		for _, task := range taskModels {
-			tasks = append(tasks, TaskModel2Dto(task))
+			tasks = append(tasks, TaskModel2PublicDto(task))
 		}
 	} else {
 		tasks = make([]any, 0)
@@ -437,7 +442,7 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2PublicDto(originTask),
 	})
 	return
 }
@@ -462,7 +467,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 
 	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+	if realtimeResp, taskErr := tryRealtimeFetch(originTask, isOpenAIVideoAPI); taskErr != nil {
+		return nil, taskErr
+	} else if len(realtimeResp) > 0 {
 		respBody = realtimeResp
 		return
 	}
@@ -472,6 +479,10 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		adaptor := GetTaskAdaptor(originTask.Platform)
 		if adaptor == nil {
 			taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("invalid channel id: %d", originTask.ChannelId), "invalid_channel_id", http.StatusBadRequest)
+			return
+		}
+		if isConfirmedProviderQuotaTask(originTask) {
+			respBody = marshalProviderQuotaVideo(originTask)
 			return
 		}
 		if converter, ok := adaptor.(channel.OpenAIVideoConverter); ok {
@@ -490,7 +501,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2PublicDto(originTask),
 	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
@@ -501,13 +512,13 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex 任务状态。
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
-func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
+func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) ([]byte, *dto.TaskError) {
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if channelModel.Type != constant.ChannelTypeVertexAi && channelModel.Type != constant.ChannelTypeGemini {
-		return nil
+		return nil, nil
 	}
 
 	baseURL := constant.ChannelBaseURLs[channelModel.Type]
@@ -517,7 +528,7 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	proxy := channelModel.GetSetting().Proxy
 	adaptor := GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(channelModel.Type)))
 	if adaptor == nil {
-		return nil
+		return nil, nil
 	}
 
 	key := task.PrivateData.Key
@@ -529,17 +540,31 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		"action":  task.Action,
 	}, proxy)
 	if err != nil || resp == nil {
-		return nil
+		return nil, nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil
+		return nil, nil
+	}
+	if quota := types.ProviderQuotaErrorFromBody(body); resp.StatusCode != http.StatusOK && quota != nil {
+		common.SysLog(fmt.Sprintf(
+			"provider quota error during realtime task fetch for task %s: %s",
+			task.TaskID,
+			common.LocalLogPreview(common.MaskSensitiveInfo(string(body))),
+		))
+		return nil, &dto.TaskError{
+			Code:               types.ProviderUnavailableCode,
+			Message:            types.ProviderUnavailableMessage,
+			StatusCode:         resp.StatusCode,
+			ProviderQuotaError: quota,
+			Error:              fmt.Errorf("%s", string(body)),
+		}
 	}
 
 	ti, err := adaptor.ParseTaskResult(body)
 	if err != nil || ti == nil {
-		return nil
+		return nil, nil
 	}
 
 	snap := task.Snapshot()
@@ -564,9 +589,21 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		_, _ = task.UpdateWithStatus(snap.Status)
 	}
 
+	terminalQuotaFailure := task.Status == model.TaskStatusFailure && types.IsProviderQuotaErrorBody(body)
+	if terminalQuotaFailure {
+		common.SysLog(fmt.Sprintf(
+			"provider quota error in realtime terminal response for task %s: %s",
+			task.TaskID,
+			common.LocalLogPreview(common.MaskSensitiveInfo(string(body))),
+		))
+	}
+
 	// OpenAI Video API 由调用者的 ConvertToOpenAIVideo 分支处理
 	if isOpenAIVideoAPI {
-		return nil
+		if terminalQuotaFailure {
+			return marshalProviderQuotaVideo(task), nil
+		}
+		return nil, nil
 	}
 
 	// 非 OpenAI Video API: 构建自定义格式响应
@@ -579,11 +616,33 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		"task_id":  task.TaskID,
 		"url":      task.GetResultURL(),
 	}
+	if terminalQuotaFailure {
+		out["url"] = ""
+		out["error"] = map[string]string{
+			"code":    types.ProviderUnavailableCode,
+			"message": types.ProviderUnavailableMessage,
+		}
+	}
 	respBody, _ := common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
 		Data: out,
 	})
-	return respBody
+	return respBody, nil
+}
+
+func marshalProviderQuotaVideo(task *model.Task) []byte {
+	video := dto.NewOpenAIVideo()
+	video.ID = task.TaskID
+	video.Status = dto.VideoStatusFailed
+	video.SetProgressStr(task.Progress)
+	video.CreatedAt = task.CreatedAt
+	video.CompletedAt = task.UpdatedAt
+	video.Error = &dto.OpenAIVideoError{
+		Message: types.ProviderUnavailableMessage,
+		Code:    types.ProviderUnavailableCode,
+	}
+	body, _ := common.Marshal(video)
+	return body
 }
 
 // detectVideoFormat 从 Gemini/Vertex 原始响应中探测视频格式

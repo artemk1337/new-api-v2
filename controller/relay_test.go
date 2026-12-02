@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -113,7 +115,7 @@ func TestPrepareRelayResponseErrorUpdatesOpenAIRelayMessage(t *testing.T) {
 		Code:    "429",
 	}, http.StatusTooManyRequests)
 
-	prepareRelayResponseError(err, "req-1")
+	err = prepareRelayResponseError(err, "req-1")
 
 	openAIError := err.ToOpenAIError()
 	assert.Equal(t, relayGroupUpstreamSaturatedMessage+" (request id: req-1)", openAIError.Message)
@@ -127,11 +129,62 @@ func TestPrepareRelayResponseErrorKeepsEnglishChannelUnavailableMessage(t *testi
 		http.StatusServiceUnavailable,
 	)
 
-	prepareRelayResponseError(err, "req-503")
+	err = prepareRelayResponseError(err, "req-503")
 
 	openAIError := err.ToOpenAIError()
 	assert.Equal(t, "No available channel for model gpt-5.2 under group 限时特价 (request id: req-503)", openAIError.Message)
 	assert.False(t, strings.Contains(openAIError.Message, "无可用渠道"))
+}
+
+func TestProviderQuotaResponseHidesAllUpstreamFields(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"message":"user quota is not enough (request id: provider-id)","type":"new_api_error","code":"local:insufficient_quota","param":"provider-param","metadata":{"raw":"private diagnosis"}}}`,
+		`{"error":{"message":"contact billing","type":"insufficient_quota"}}`,
+		`{"error":{"code":"billing_hard_limit_reached"}}`,
+		`Your credit balance is too low to access this API.`,
+	} {
+		upstream := service.RelayErrorHandler(t.Context(), &http.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, false)
+
+		public := prepareRelayResponseError(upstream, "gateway-id")
+		require.Equal(t, http.StatusServiceUnavailable, public.StatusCode)
+		message := types.ProviderUnavailableMessage + " (request id: gateway-id)"
+		require.Equal(t, types.OpenAIError{Message: message, Type: "server_error", Code: types.ProviderUnavailableCode}, public.ToOpenAIError())
+		require.Equal(t, message, public.ToClaudeError().Message)
+		require.Equal(t, types.ProviderUnavailableCode, public.ToClaudeError().Type)
+		require.Equal(t, http.StatusForbidden, upstream.StatusCode)
+		require.NotEqual(t, public.Error(), upstream.Error())
+	}
+}
+
+func TestRelayResponsePreservesLocalQuotaAndUpstreamRateLimit(t *testing.T) {
+	for _, original := range []*types.NewAPIError{
+		types.NewErrorWithStatusCode(errors.New("insufficient user quota"), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden),
+		types.NewErrorWithStatusCode(errors.New("insufficient quota for API key"), types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden),
+		types.WithOpenAIError(types.OpenAIError{Message: "tokens per minute exceeded", Code: "rate_limit_exceeded"}, http.StatusTooManyRequests),
+		types.WithOpenAIError(types.OpenAIError{Message: "access denied", Code: "permission_denied"}, http.StatusForbidden),
+	} {
+		public := prepareRelayResponseError(original, "gateway-id")
+		require.Equal(t, original.StatusCode, public.StatusCode)
+		require.Equal(t, original.GetErrorCode(), public.GetErrorCode())
+		require.Equal(t, original.Error()+" (request id: gateway-id)", public.ToOpenAIError().Message)
+	}
+}
+
+func TestEmbeddedProviderQuotaErrorWithoutType(t *testing.T) {
+	fields := map[string]any{"code": "insufficient_quota", "message": "private billing information"}
+	openAI := dto.GetOpenAIError(fields)
+	require.NotEmpty(t, openAI.Type)
+	claude := (&dto.ClaudeResponse{Error: fields}).GetClaudeError()
+	require.NotEmpty(t, claude.Type)
+	for _, err := range []*types.NewAPIError{
+		types.WithOpenAIError(*openAI, http.StatusOK),
+		types.WithClaudeError(*claude, http.StatusOK),
+	} {
+		require.Equal(t, http.StatusServiceUnavailable, prepareRelayResponseError(err, "gateway-id").StatusCode)
+	}
 }
 
 func TestErrorLogPricingGroupUsesSelectedPricingGroup(t *testing.T) {
