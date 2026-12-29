@@ -31,8 +31,6 @@ import {
   getMinimumAvailablePaymentMethodAmount,
   isPaymentMethodAmountEligible,
 } from '../lib/payment'
-import { getBackendTopupAmount } from '../lib/topup-input'
-import type { CashbackThreshold, TopupInfo } from '../types'
 import {
   getAvailableWaffoMethods,
   getCashbackTierPosition,
@@ -58,7 +56,9 @@ import {
   isLegacyCustomMethod,
   parseTopupAmount,
   sanitizeTopupAmount,
-} from './recharge-form-card'
+} from '../lib/recharge-form'
+import { getBackendTopupAmount } from '../lib/topup-input'
+import type { CashbackThreshold, TopupInfo } from '../types'
 
 describe('custom top-up amount', () => {
   test('computes the minimum across all available methods', () => {

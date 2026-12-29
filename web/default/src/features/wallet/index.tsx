@@ -26,12 +26,7 @@ import { ROLE } from '@/lib/roles'
 import { syncYooKassaPayment, isApiSuccess } from './api'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
-import {
-  getRechargeValidationTarget,
-  getWaffoPaymentMethod,
-  RechargeFormCard,
-  type RechargeValidationTarget,
-} from './components/recharge-form-card'
+import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import {
   RecentOperationsCard,
@@ -53,6 +48,11 @@ import {
   getPaymentMethodDisplayQuote,
   getEffectiveCashbackTiers,
 } from './lib'
+import {
+  getRechargeValidationTarget,
+  getWaffoPaymentMethod,
+  type RechargeValidationTarget,
+} from './lib/recharge-form'
 import type { UserWalletData, PaymentMethod } from './types'
 
 interface WalletProps {
