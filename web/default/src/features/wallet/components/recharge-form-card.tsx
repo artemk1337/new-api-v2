@@ -510,7 +510,7 @@ export function RechargeFormCard({
                                   : undefined
                               }
                               className={cn(
-                                'border-input min-h-[68px] w-full min-w-0 justify-start gap-2.5 rounded-lg px-3 py-2 text-left',
+                                'border-input h-auto min-h-[68px] w-full min-w-0 justify-start gap-2.5 rounded-lg px-3 py-2 text-left wrap-anywhere whitespace-normal',
                                 unavailable && 'cursor-not-allowed opacity-50',
                                 validationTarget === 'payment-method' &&
                                   'border-destructive ring-1 ring-destructive/50'
@@ -524,18 +524,18 @@ export function RechargeFormCard({
                                   method.icon,
                                   method.name
                                 )}
-                              <span className='flex min-w-0 flex-1 items-center gap-3'>
-                                <span className='min-w-0 flex-1'>
-                                  <span className='block truncate font-medium'>
+                              <span className='flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1'>
+                                <span className='min-w-0 grow basis-48'>
+                                  <span className='block font-medium'>
                                     {getPaymentMethodDisplayLabel(method)}
                                   </span>
                                   {method.description?.trim() && (
-                                    <span className='text-muted-foreground block break-words text-xs leading-4'>
+                                    <span className='text-muted-foreground block text-xs leading-4'>
                                       {method.description}
                                     </span>
                                   )}
                                 </span>
-                                <span className='flex shrink-0 flex-col items-end text-right'>
+                                <span className='ml-auto flex min-w-0 flex-col items-end text-right'>
                                   {shouldShowPaymentMethodQuote(
                                     unavailable,
                                     quote

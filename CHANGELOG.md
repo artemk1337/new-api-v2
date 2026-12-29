@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.2 — 2026-12-30
+
+### Fixed
+
+- Long payment method descriptions in the wallet now wrap without covering the fee or minimum amount. On narrow screens, payment details move below the description.
+
 ## v2.0.1 — 2026-12-03
 
 ### Fixed
