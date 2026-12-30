@@ -95,10 +95,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			case types.RelayFormatOpenAIRealtime:
 				helper.WssError(c, ws, publicErr.ToOpenAIError())
 			case types.RelayFormatClaude:
-				c.JSON(publicErr.StatusCode, gin.H{
-					"type":  "error",
-					"error": publicErr.ToClaudeError(),
-				})
+				respondClaudeRelayError(c, publicErr)
 			default:
 				c.JSON(publicErr.StatusCode, gin.H{
 					"error": publicErr.ToOpenAIError(),
@@ -440,6 +437,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			perfmetrics.RecordRelaySample(relayInfo, false, 0)
 		})
 	}
+}
+
+func respondClaudeRelayError(c *gin.Context, err *types.NewAPIError) {
+	response := dto.ClaudeResponse{Type: "error", Error: err.ToClaudeError()}
+	header := c.Writer.Header()
+	if header.Get("Content-Type") == "text/event-stream" {
+		if c.Writer.Written() {
+			_ = helper.ClaudeData(c, response)
+			return
+		}
+		header.Del("Content-Type")
+		header.Del("Transfer-Encoding")
+	}
+	c.JSON(err.StatusCode, response)
 }
 
 var upgrader = websocket.Upgrader{

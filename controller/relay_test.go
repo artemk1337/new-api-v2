@@ -12,6 +12,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -170,6 +172,48 @@ func TestRelayResponsePreservesLocalQuotaAndUpstreamRateLimit(t *testing.T) {
 		require.Equal(t, original.StatusCode, public.StatusCode)
 		require.Equal(t, original.GetErrorCode(), public.GetErrorCode())
 		require.Equal(t, original.Error()+" (request id: gateway-id)", public.ToOpenAIError().Message)
+	}
+}
+
+func TestRespondClaudeRelayErrorAfterUpstreamStreamError(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 10
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const messageStart = `{"type":"message_start","message":{"id":"msg-test","type":"message","role":"assistant","content":[],"model":"claude-test","usage":{"input_tokens":1,"output_tokens":0}}}`
+	const streamError = `{"type":"error","error":{"type":"overloaded_error","message":"Upstream overloaded"}}`
+	const publicError = `{"type":"error","error":{"type":"overloaded_error","message":"Upstream overloaded (request id: gateway-id)"}}`
+	for _, test := range []struct {
+		name  string
+		start string
+	}{
+		{name: "before stream starts"},
+		{name: "after stream starts", start: "event: message_start\ndata: " + messageStart + "\n\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			upstream := &http.Response{Body: io.NopCloser(strings.NewReader(test.start + "event: error\ndata: " + streamError + "\n\n"))}
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{}}
+			_, err := claude.ClaudeStreamHandler(ctx, upstream, info)
+			require.NotNil(t, err)
+			respondClaudeRelayError(ctx, prepareRelayResponseError(err, "gateway-id"))
+
+			if test.start == "" {
+				require.Equal(t, http.StatusInternalServerError, recorder.Code)
+				require.Equal(t, "application/json; charset=utf-8", recorder.Result().Header.Get("Content-Type"))
+				require.JSONEq(t, publicError, recorder.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, "text/event-stream", recorder.Result().Header.Get("Content-Type"))
+			start, end, ok := strings.Cut(recorder.Body.String(), "\n\n")
+			require.True(t, ok)
+			require.Equal(t, strings.TrimSpace(test.start), start)
+			require.Equal(t, "event: error\ndata: "+publicError, strings.TrimSpace(end))
+			require.True(t, recorder.Flushed)
+		})
 	}
 }
 

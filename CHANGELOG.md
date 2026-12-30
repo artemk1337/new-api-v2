@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.3 — 2026-12-31
+
+### Fixed
+
+- Send errors during Claude `/v1/messages` streams as SSE error events so clients can read the error and retain the partial response. Errors before streaming starts return a JSON response with the HTTP error status.
+
 ## v2.0.2 — 2026-12-30
 
 ### Fixed
