@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.4 — 2026-12-31
+
+### Fixed
+
+- Report an incomplete Claude Messages stream as an SSE error if the provider closes it without `message_stop`. Stop the stream if the provider sends a second `message_start`, so the client receives one response per stream.
+
 ## v2.0.3 — 2026-12-31
 
 ### Fixed

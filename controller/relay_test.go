@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -213,6 +214,78 @@ func TestRespondClaudeRelayErrorAfterUpstreamStreamError(t *testing.T) {
 			require.Equal(t, strings.TrimSpace(test.start), start)
 			require.Equal(t, "event: error\ndata: "+publicError, strings.TrimSpace(end))
 			require.True(t, recorder.Flushed)
+		})
+	}
+}
+
+func TestClaudeMessagesStreamTermination(t *testing.T) {
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 10
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const start = "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg-test","usage":{"input_tokens":3}}}` + "\n\n"
+	const contentStart = "data: " + `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n"
+	const delta = "data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ha"}}` + "\n\n"
+	const contentStop = "data: " + `{"type":"content_block_stop","index":0}` + "\n\n"
+	const usageEvent = "data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"output_tokens":7}}` + "\n\n"
+	const stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	for _, test := range []struct {
+		name         string
+		tail         string
+		errorMessage string
+		stopped      bool
+		disconnected bool
+	}{
+		{name: "normal end", tail: stop + start, stopped: true},
+		{name: "upstream EOF", errorMessage: "Upstream stream ended before message_stop"},
+		{name: "upstream DONE without message_stop", tail: "data: [DONE]\n\n", errorMessage: "Upstream stream ended before message_stop"},
+		{name: "second message_start", tail: start + stop, errorMessage: "Upstream sent more than one message_start in the same stream"},
+		{name: "client disconnected", disconnected: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			request := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			if test.disconnected {
+				client, cancel := context.WithCancel(request.Context())
+				cancel()
+				request = request.WithContext(client)
+			}
+			ctx.Request = request
+			upstream := &http.Response{Body: io.NopCloser(strings.NewReader(start + contentStart + delta + delta + contentStop + usageEvent + test.tail))}
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{},
+			}
+			usage, err := claude.ClaudeStreamHandler(ctx, upstream, info)
+			require.Equal(t, 3, usage.PromptTokens)
+			require.Equal(t, 7, usage.CompletionTokens)
+
+			if test.errorMessage != "" {
+				require.NotNil(t, err)
+				require.Equal(t, http.StatusBadGateway, err.StatusCode)
+				require.True(t, types.IsSkipRetryError(err))
+				require.True(t, info.StreamStatus.HasErrors())
+				respondClaudeRelayError(ctx, prepareRelayResponseError(err, "gateway-id"))
+				require.Equal(t, http.StatusOK, recorder.Code)
+				require.Equal(t, "text/event-stream", recorder.Result().Header.Get("Content-Type"))
+				publicError := `{"type":"error","error":{"type":"api_error","message":"` + test.errorMessage + ` (request id: gateway-id)"}}`
+				require.True(t, strings.HasSuffix(strings.TrimSpace(recorder.Body.String()), "event: error\ndata: "+publicError))
+			} else {
+				require.Nil(t, err)
+				require.False(t, info.StreamStatus.HasErrors())
+			}
+
+			body := recorder.Body.String()
+			if test.disconnected {
+				require.Empty(t, body)
+				require.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+				return
+			}
+			require.Equal(t, 1, strings.Count(body, "event: message_start"))
+			require.Equal(t, 2, strings.Count(body, "event: content_block_delta"))
+			require.Equal(t, test.stopped, strings.Contains(body, "event: message_stop"))
 		})
 	}
 }

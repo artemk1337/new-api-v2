@@ -791,12 +791,23 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
-	var claudeResponse dto.ClaudeResponse
-	err := common.UnmarshalJsonStr(data, &claudeResponse)
+	claudeResponse, err := decodeStreamResponse(data)
 	if err != nil {
-		common.SysLog("error unmarshalling stream response: " + err.Error())
-		return types.NewError(err, types.ErrorCodeBadResponseBody)
+		return err
 	}
+	return handleStreamResponse(c, info, claudeInfo, &claudeResponse, data)
+}
+
+func decodeStreamResponse(data string) (dto.ClaudeResponse, *types.NewAPIError) {
+	var claudeResponse dto.ClaudeResponse
+	if err := common.UnmarshalJsonStr(data, &claudeResponse); err != nil {
+		common.SysLog("error unmarshalling stream response: " + err.Error())
+		return claudeResponse, types.NewError(err, types.ErrorCodeBadResponseBody)
+	}
+	return claudeResponse, nil
+}
+
+func handleStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, claudeResponse *dto.ClaudeResponse, data string) *types.NewAPIError {
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
@@ -810,32 +821,21 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.ProviderReturnedModelName = claudeResponse.Message.Model
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
-		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		FormatClaudeResponseInfo(claudeResponse, nil, claudeInfo)
 
-		if claudeResponse.Type == "message_start" {
-			// message_start, 获取usage
-			if claudeResponse.Message != nil {
-				if claudeResponse.Message.Model != "" {
-					info.ProviderReturnedModelName = claudeResponse.Message.Model
-				}
-			}
-		} else if claudeResponse.Type == "message_delta" {
-			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
-			// 解决 AWS Bedrock 等上游返回的 message_delta 缺少这些字段的问题
-			if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
-				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo))
-			}
+		if claudeResponse.Type == "message_delta" && !shouldSkipClaudeMessageDeltaUsagePatch(info) {
+			// Some providers omit the input and cache token counts from message_delta.
+			data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(claudeResponse, claudeInfo))
 		}
-		helper.ClaudeChunkData(c, claudeResponse, data)
+		helper.ClaudeChunkData(c, *claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		response := StreamResponseClaude2OpenAI(&claudeResponse)
+		response := StreamResponseClaude2OpenAI(claudeResponse)
 
-		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
+		if !FormatClaudeResponseInfo(claudeResponse, response, claudeInfo) {
 			return nil
 		}
 
-		err = helper.ObjectData(c, response)
-		if err != nil {
+		if err := helper.ObjectData(c, response); err != nil {
 			logger.LogError(c, "send_stream_response_failed: "+err.Error())
 		}
 	}
@@ -888,19 +888,47 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{},
 	}
-	var err *types.NewAPIError
+	native := info.RelayFormat == types.RelayFormatClaude
+	var messageStarted, messageStopped bool
+	var streamErr, protocolErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		err = HandleStreamResponseData(c, info, claudeInfo, data)
+		response, err := decodeStreamResponse(data)
 		if err != nil {
-			sr.Stop(err)
+			streamErr = err
+			sr.Stop(streamErr)
+			return
+		}
+		if native && response.Type == "message_start" {
+			if messageStarted {
+				protocolErr = claudeStreamProtocolError("Upstream sent more than one message_start in the same stream")
+				sr.Stop(protocolErr)
+				return
+			}
+			messageStarted = true
+		}
+		if streamErr = handleStreamResponse(c, info, claudeInfo, &response, data); streamErr != nil {
+			sr.Stop(streamErr)
+			return
+		}
+		if native && response.Type == "message_stop" {
+			messageStopped = true
+			sr.Done()
 		}
 	})
-	if err != nil {
-		return nil, err
+	if streamErr != nil {
+		return nil, streamErr
+	}
+	if native && !messageStopped && protocolErr == nil && c.Request.Context().Err() == nil {
+		protocolErr = claudeStreamProtocolError("Upstream stream ended before message_stop")
+		info.StreamStatus.RecordError(protocolErr.Error())
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
-	return claudeInfo.Usage, nil
+	return claudeInfo.Usage, protocolErr
+}
+
+func claudeStreamProtocolError(message string) *types.NewAPIError {
+	return types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: message}, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
